@@ -1,0 +1,37 @@
+# Python caches & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Jupyter & Colab checkpoints
+.ipynb_checkpoints/
+
+# Model weights, datasets & generated artifacts
+*.pth
+*.pt
+*.ckpt
+*.onnx
+saved_models/
+data/
+artifacts/
+*.csv
+*.json
+*.png
+
+# Secrets, tokens & environment files
+.env
+.env.*
+kaggle.json
+.kaggle/
+
+# Temporary commit messages & editor/OS files
+COMMIT_EDITMSG*
+commit_msg*
+*.tmp
+*.swp
+*~
+.DS_Store
+Thumbs.db

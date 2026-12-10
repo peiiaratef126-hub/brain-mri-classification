@@ -1,0 +1,4 @@
+# Minimal Google Colab delta dependencies.
+# Core ML packages (torch, torchvision, scikit-learn, pandas, numpy, matplotlib,
+# pillow) are pre-installed in Google Colab and MUST NOT be installed locally.
+kagglehub>=0.3.0
