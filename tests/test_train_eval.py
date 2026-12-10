@@ -12,9 +12,89 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from src import config, train
+from PIL import Image
+
+from src import config, evaluate, train
 
 HAS_TORCH = importlib.util.find_spec("torch") is not None
+HAS_MATPLOTLIB = importlib.util.find_spec("matplotlib") is not None
+
+
+def _write_dummy_eval_artifacts(
+    art_dir: Path,
+    dataset_root: Path | None = None,
+) -> None:
+    """Create synthetic Drive history JSON and prediction CSV artifacts for 3 models."""
+    specs = {
+        "nn": {
+            "param_count": 1707268,
+            "train_time_sec": 12.0,
+            "preds": [
+                # (filepath, y_true, y_pred, probs)
+                ("Testing/glioma/g0.jpg", 0, 2, [0.20, 0.10, 0.65, 0.05]),  # Clinical FN!
+                ("Testing/meningioma/m0.jpg", 1, 1, [0.10, 0.75, 0.10, 0.05]),
+                ("Testing/notumor/n0.jpg", 2, 2, [0.05, 0.05, 0.85, 0.05]),
+                ("Testing/pituitary/p0.jpg", 3, 3, [0.05, 0.05, 0.10, 0.80]),
+            ],
+        },
+        "cnn": {
+            "param_count": 421500,
+            "train_time_sec": 20.5,
+            "preds": [
+                ("Testing/glioma/g0.jpg", 0, 0, [0.80, 0.10, 0.05, 0.05]),
+                ("Testing/meningioma/m0.jpg", 1, 0, [0.55, 0.35, 0.05, 0.05]),
+                ("Testing/notumor/n0.jpg", 2, 2, [0.05, 0.05, 0.85, 0.05]),
+                ("Testing/pituitary/p0.jpg", 3, 3, [0.05, 0.05, 0.05, 0.85]),
+            ],
+        },
+        "transfer": {
+            "param_count": 11178564,
+            "train_time_sec": 28.0,
+            "preds": [
+                ("Testing/glioma/g0.jpg", 0, 0, [0.92, 0.03, 0.02, 0.03]),
+                ("Testing/meningioma/m0.jpg", 1, 1, [0.04, 0.90, 0.03, 0.03]),
+                ("Testing/notumor/n0.jpg", 2, 2, [0.02, 0.02, 0.94, 0.02]),
+                ("Testing/pituitary/p0.jpg", 3, 3, [0.01, 0.02, 0.02, 0.95]),
+            ],
+        },
+    }
+
+    for model_key, spec in specs.items():
+        history = {
+            "model_name": model_key,
+            "train_loss": [0.9, 0.5],
+            "val_loss": [0.85, 0.45],
+            "train_acc": [0.6, 0.85],
+            "val_acc": [0.65, 0.88],
+            "param_count": spec["param_count"],
+            "train_time_sec": spec["train_time_sec"],
+        }
+        if model_key == "transfer":
+            history["stage_boundary_epoch"] = 1
+        (art_dir / f"history_{model_key}.json").write_text(
+            json.dumps(history), encoding="utf-8"
+        )
+
+        pred_path = art_dir / f"test_preds_{model_key}.csv"
+        with pred_path.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=list(train.PRED_CSV_COLUMNS))
+            writer.writeheader()
+            for fp, yt, yp, probs in spec["preds"]:
+                if dataset_root is not None:
+                    img_file = dataset_root / fp
+                    img_file.parent.mkdir(parents=True, exist_ok=True)
+                    Image.new("RGB", (32, 32), color=(100, 120, 140)).save(img_file)
+                writer.writerow(
+                    {
+                        "filepath": fp,
+                        "y_true": yt,
+                        "y_pred": yp,
+                        "prob_0": probs[0],
+                        "prob_1": probs[1],
+                        "prob_2": probs[2],
+                        "prob_3": probs[3],
+                    }
+                )
 
 
 class TestTrainEngineStaticAndLocal(unittest.TestCase):
@@ -116,6 +196,57 @@ class TestTrainEngineStaticAndLocal(unittest.TestCase):
         ):
             self.assertIn(required, names)
 
+    def test_evaluate_artifacts_computes_metrics_tumor_recall_and_csv(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            art_dir = Path(tmpdir)
+            _write_dummy_eval_artifacts(art_dir)
+
+            report = evaluate.evaluate_models(
+                artifact_dir=art_dir,
+                dataset_root=None,
+                render_plots=False,
+            )
+
+            comp_csv = art_dir / "model_comparison.csv"
+            self.assertTrue(comp_csv.exists())
+            with comp_csv.open("r", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                self.assertEqual(
+                    reader.fieldnames, list(evaluate.COMPARISON_CSV_COLUMNS)
+                )
+                csv_rows = list(reader)
+            self.assertEqual(len(csv_rows), 3)
+
+            by_key = {row["model_key"]: row for row in report["comparison_rows"]}
+            # NN missed 1 glioma as notumor -> min_tumor_recall = 0.0, tumor_missed_as_notumor = 1
+            self.assertAlmostEqual(by_key["nn"]["test_accuracy"], 0.75)
+            self.assertAlmostEqual(by_key["nn"]["min_tumor_recall"], 0.0)
+            self.assertAlmostEqual(by_key["nn"]["binary_tumor_recall"], 2 / 3, places=5)
+            self.assertEqual(by_key["nn"]["tumor_missed_as_notumor"], 1)
+
+            # Transfer Learning got all 4 right
+            self.assertAlmostEqual(by_key["transfer"]["test_accuracy"], 1.0)
+            self.assertAlmostEqual(by_key["transfer"]["macro_f1"], 1.0)
+            self.assertAlmostEqual(by_key["transfer"]["min_tumor_recall"], 1.0)
+            self.assertEqual(by_key["transfer"]["tumor_missed_as_notumor"], 0)
+            self.assertEqual(report["best_model"]["model_key"], "transfer")
+            self.assertIn("Transfer Learning (ResNet18)", report["markdown_table"])
+
+    def test_evaluate_ast_decoupled_from_torch_and_uses_denormalize(self) -> None:
+        source = Path(evaluate.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        imported = {
+            alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        }
+        self.assertNotIn("torch", imported)
+        self.assertIn("denormalize", source)
+        self.assertIn("comparison_curves.png", source)
+        self.assertIn("confusion_matrix_", source)
+        self.assertIn("error_analysis_", source)
+
 
 class TestTrainEngineTorch(unittest.TestCase):
     """Synthetic PyTorch 1-epoch smoke test and idempotency tests."""
@@ -176,6 +307,29 @@ class TestTrainEngineTorch(unittest.TestCase):
                 force_retrain=False,
             )
             self.assertEqual(cached["param_count"], history["param_count"])
+
+    @unittest.skipUnless(
+        HAS_MATPLOTLIB,
+        "matplotlib not installed locally; plot rendering deferred to Colab SMOKE_TEST=True",
+    )
+    def test_evaluate_renders_curves_confusion_matrices_and_error_grids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            art_dir = tmp_path / "artifacts"
+            data_root = tmp_path / "dataset"
+            art_dir.mkdir(parents=True, exist_ok=True)
+            _write_dummy_eval_artifacts(art_dir, dataset_root=data_root)
+
+            evaluate.evaluate_models(
+                artifact_dir=art_dir,
+                dataset_root=data_root,
+                render_plots=True,
+            )
+
+            self.assertTrue((art_dir / "comparison_curves.png").exists())
+            for model_key in evaluate.MODEL_ORDER:
+                self.assertTrue((art_dir / f"confusion_matrix_{model_key}.png").exists())
+                self.assertTrue((art_dir / f"error_analysis_{model_key}.png").exists())
 
 
 if __name__ == "__main__":
