@@ -7,6 +7,7 @@ from typing import Any
 __all__ = [
     "BrainTumorCNN",
     "BrainTumorNN",
+    "BrainTumorResNet18",
     "count_parameters",
 ]
 
@@ -28,4 +29,8 @@ def __getattr__(name: str) -> Any:
         from src.models.cnn import BrainTumorCNN
 
         return BrainTumorCNN
+    if name == "BrainTumorResNet18":
+        from src.models.transfer import BrainTumorResNet18
+
+        return BrainTumorResNet18
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
