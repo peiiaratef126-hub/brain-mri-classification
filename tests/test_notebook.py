@@ -30,7 +30,10 @@ class TestFinalNotebook(unittest.TestCase):
         self.assertEqual(nb.get("nbformat"), 4)
         self.assertIsInstance(nb.get("cells"), list)
         self.assertGreaterEqual(len(nb["cells"]), 12)
-        self.assertEqual(nb["metadata"].get("colab", {}).get("gpuType"), "T4")
+        self.assertEqual(nb["metadata"].get("accelerator"), "GPU")
+        self.assertEqual(
+            nb["metadata"].get("colab"), {"gpuType": "T4", "provenance": []}
+        )
 
         code_cells = [c for c in nb["cells"] if c.get("cell_type") == "code"]
         self.assertGreaterEqual(len(code_cells), 11)
@@ -57,10 +60,13 @@ class TestFinalNotebook(unittest.TestCase):
         # Setup & sync checks
         self.assertIn("drive.mount", joined)
         self.assertIn('userdata.get("GITHUB_TOKEN")', joined)
+        self.assertIn("GIT_TERMINAL_PROMPT", joined)
+        self.assertIn("http.https://github.com/.extraheader", joined)
         self.assertIn("getpass.getpass", joined)
         self.assertIn("kagglehub", joined)
-        self.assertIn("SMOKE_TEST", joined)
-        self.assertIn("FORCE_RETRAIN", joined)
+        self.assertIn('SMOKE_TEST = True  #@param {type:"boolean"}', joined)
+        self.assertIn('FORCE_RETRAIN = False  #@param {type:"boolean"}', joined)
+        self.assertIsNotNone(re.search(r"[\u0600-\u06FF]", joined))
         # Must NOT blindly reinstall pre-installed Colab libraries
         self.assertNotIn("pip install torch", joined)
         self.assertNotIn("requirements.txt", joined)
