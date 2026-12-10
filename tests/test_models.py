@@ -58,6 +58,24 @@ class TestModelContractsStatic(unittest.TestCase):
         )
         self.assertLess(expected_params, 2_000_000)
 
+    def test_cnn_ast_contract_and_no_softmax(self) -> None:
+        cnn_path = MODELS_DIR / "cnn.py"
+        self.assertTrue(cnn_path.exists())
+        _, names = _collect_ast_names(cnn_path)
+
+        self.assertIn("BrainTumorCNN", names)
+        self.assertIn("Conv2d", names)
+        self.assertIn("BatchNorm2d", names)
+        self.assertIn("MaxPool2d", names)
+        self.assertIn("AdaptiveAvgPool2d", names)
+        self.assertIn("Flatten", names)
+        self.assertIn("Dropout", names)
+        self.assertIn("Linear", names)
+        self.assertNotIn("Softmax", names)
+        self.assertNotIn("softmax", names)
+        self.assertNotIn("LogSoftmax", names)
+        self.assertNotIn("log_softmax", names)
+
 
 class TestModelRuntimeTorch(unittest.TestCase):
     """Synthetic tensor execution tests (run when PyTorch is installed)."""
@@ -89,6 +107,32 @@ class TestModelRuntimeTorch(unittest.TestCase):
 
         total_params = count_parameters(model)
         self.assertLess(total_params, 2_000_000)
+        self.assertTrue(
+            any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.parameters())
+        )
+
+    @unittest.skipUnless(
+        HAS_TORCH,
+        "PyTorch not installed locally; deferred to Colab SMOKE_TEST=True",
+    )
+    def test_cnn_forward_and_backward_flow(self) -> None:
+        import torch
+        import torch.nn as nn
+
+        from src.models import count_parameters
+        from src.models.cnn import BrainTumorCNN
+
+        model = BrainTumorCNN(num_classes=config.NUM_CLASSES)
+        x = torch.randn(2, 3, config.IMG_SIZE, config.IMG_SIZE)
+        logits = model(x)
+        self.assertEqual(tuple(logits.shape), (2, config.NUM_CLASSES))
+
+        probs_sum = logits.sum(dim=-1)
+        self.assertFalse(torch.allclose(probs_sum, torch.ones_like(probs_sum)))
+
+        loss = nn.CrossEntropyLoss()(logits, torch.tensor([1, 2], dtype=torch.long))
+        loss.backward()
+        self.assertGreater(count_parameters(model), 300_000)
         self.assertTrue(
             any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.parameters())
         )

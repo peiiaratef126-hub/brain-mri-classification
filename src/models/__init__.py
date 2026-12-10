@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 __all__ = [
+    "BrainTumorCNN",
     "BrainTumorNN",
     "count_parameters",
 ]
@@ -23,4 +24,8 @@ def __getattr__(name: str) -> Any:
         from src.models.nn import BrainTumorNN
 
         return BrainTumorNN
+    if name == "BrainTumorCNN":
+        from src.models.cnn import BrainTumorCNN
+
+        return BrainTumorCNN
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
